@@ -9,9 +9,10 @@ namespace ToasterCameras;
 
 public static class ClientChat
 {
-    // In b312 chat sending moved out of UIChat onto ChatManager.
-    // Signature: Client_SendChatMessage(string content, bool isQuickChat, bool isTeamChat)
-    [HarmonyPatch(typeof(ChatManager), nameof(ChatManager.Client_SendChatMessage))]
+    // Signature: Client_SendChatMessage(string content, bool isQuickChat, bool isTeamChat).
+    // Private since b1572 (typed chat reaches it via ChatMessageSendRequested),
+    // hence the string target.
+    [HarmonyPatch(typeof(ChatManager), "Client_SendChatMessage")]
     private class PatchChatManagerClientSendChatMessage
     {
         [HarmonyPrefix]
@@ -111,7 +112,7 @@ public static class ClientChat
 
                     if (playerNumber != -1)
                     {
-                        Player playerByNumber = PlayerManager.Instance.GetPlayerByNumber(playerNumber);
+                        Player playerByNumber = PlayerRegistry.GetPlayers().FirstOrDefault(p => p != null && p.Number == playerNumber);
                         if (playerByNumber != null)
                         {
                             playerToWatch = playerByNumber;
@@ -120,7 +121,7 @@ public static class ClientChat
 
                     if (playerToWatch == null)
                     {
-                        Player playerByName = PlayerManager.Instance.GetPlayerByUsername(string.Join(" ", messageParts.Skip(1)));
+                        Player playerByName = PlayerRegistry.GetPlayerByUsername(string.Join(" ", messageParts.Skip(1)));
                         if (playerByName != null)
                         {
                             playerToWatch = playerByName;
@@ -179,9 +180,8 @@ public static class ClientChat
                 PuckBeam.enabled = !PuckBeam.enabled;
                 if (!PuckBeam.enabled)
                 {
-                    if (PuckManager.Instance != null)
-                        foreach (var p in PuckManager.Instance.GetPucks(false))
-                            PuckBeam.Cleanup(p);
+                    foreach (var p in PuckRegistry.GetPucks(false))
+                        PuckBeam.Cleanup(p);
                 }
                 if (Plugin.modSettings != null)
                 {

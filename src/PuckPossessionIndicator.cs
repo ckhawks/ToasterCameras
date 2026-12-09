@@ -8,11 +8,11 @@
 // with puck height so it stays roughly puck-sized at table height and never
 // blocks the puck visually when the puck is on the deck.
 //
-// Important: the client doesn't simulate puck physics, so Unity's OnCollisionEnter
-// never fires for the puck on a client. We instead poll the puck's
-// NetworkObjectCollisionRecorder.Buffer, which is server-written and synced to
-// everyone, to detect new stick contacts. Updates run per-frame from a runner
-// MonoBehaviour rather than from FixedUpdate so motion stays smooth.
+// Important: on a client the puck is kinematic, so Unity's OnCollisionEnter never
+// fires for it, and b1572 removed the synced collision buffer we used to poll.
+// Touches come from PuckTouchTracker's proximity check instead. Updates run
+// per-frame from a runner MonoBehaviour rather than from FixedUpdate so motion
+// stays smooth.
 
 using System.Collections.Generic;
 using HarmonyLib;
@@ -45,8 +45,7 @@ public static class PuckPossessionIndicator
 
     private static readonly Dictionary<Puck, Indicator> indicatorMap = new();
     private static readonly Dictionary<Puck, float> lastTouchTime = new();
-    // Highest collision Time we've already reacted to per puck — used to detect
-    // new entries in the synced NetworkObjectCollisionRecorder buffer.
+    // Latest PuckTouchTracker touch time we've already reacted to per puck.
     private static readonly Dictionary<Puck, float> lastSeenCollisionTime = new();
     // Last team to touch this puck. Read by other features (e.g. PuckBeam).
     private static readonly Dictionary<Puck, PlayerTeam> lastTouchTeamMap = new();
@@ -56,8 +55,7 @@ public static class PuckPossessionIndicator
     // features suppress themselves in warmup.
     public static bool IsWarmup()
     {
-        var gm = GameManager.Instance;
-        return gm != null && gm.Phase == GamePhase.Warmup;
+        return GlobalStateManager.GameState.Phase == GamePhase.Warmup;
     }
 
     public static PlayerTeam GetLastTouchTeam(Puck puck)
@@ -116,7 +114,7 @@ public static class PuckPossessionIndicator
     {
         BuildDiscGeometry();
 
-        var go = new GameObject($"PuckPossessionIndicator_{puck.GetInstanceID()}");
+        var go = new GameObject($"PuckPossessionIndicator_{puck.NetworkObjectId}");
 
         var mesh = new Mesh { name = "PuckPossessionDisc" };
         mesh.vertices = discVerts;
@@ -166,7 +164,7 @@ public static class PuckPossessionIndicator
     public static void Tick(Puck puck)
     {
         if (!enabled || puck == null) return;
-        if (puck.IsReplay != null && puck.IsReplay.Value) return;
+        if (puck.IsReplay) return;
 
         if (!indicatorMap.TryGetValue(puck, out var ind) || ind == null || ind.go == null)
         {
@@ -190,7 +188,7 @@ public static class PuckPossessionIndicator
         var radius = maxRadius * scale;
         t.localScale = new Vector3(radius, 1f, radius);
 
-        PollCollisions(puck, ind);
+        PollTouches(puck, ind);
 
         // Re-apply color every frame so TRL color/toggle changes take effect live
         // (SetColor no-ops when the color is unchanged, so this is cheap).
@@ -200,27 +198,17 @@ public static class PuckPossessionIndicator
         SetColor(ind, activeTeam);
     }
 
-    private static void PollCollisions(Puck puck, Indicator ind)
+    private static void PollTouches(Puck puck, Indicator ind)
     {
-        if (puck.NetworkObjectCollisionRecorder == null) return;
-
-        List<KeyValuePair<Player, float>> list;
-        try { list = puck.GetPlayerCollisions(); }
-        catch { return; }
-        if (list == null || list.Count == 0) return;
-
-        // Pick the most recent player collision.
-        var latest = list[0];
-        for (var i = 1; i < list.Count; i++)
-            if (list[i].Value > latest.Value) latest = list[i];
+        if (!PuckTouchTracker.TryGetLastTouch(puck, out var touch)) return;
 
         var prev = lastSeenCollisionTime.TryGetValue(puck, out var p) ? p : -1f;
-        if (latest.Value > prev && latest.Key != null)
+        if (touch.Time > prev)
         {
-            lastSeenCollisionTime[puck] = latest.Value;
-            SetColor(ind, latest.Key.Team);
+            lastSeenCollisionTime[puck] = touch.Time;
+            SetColor(ind, touch.Player.Team);
             lastTouchTime[puck] = Time.time;
-            lastTouchTeamMap[puck] = latest.Key.Team;
+            lastTouchTeamMap[puck] = touch.Player.Team;
         }
     }
 
@@ -259,7 +247,7 @@ public static class PuckPossessionIndicator
     // OnDestroy patch is the fast path, but this is the backstop: it also covers
     // a puck flipping to replay mid-life and any despawn path that doesn't route
     // through OnDestroy, so a disc can never outlive its puck.
-    private static void SweepOrphans(List<Puck> livePucks)
+    private static void SweepOrphans(IReadOnlyList<Puck> livePucks)
     {
         if (indicatorMap.Count == 0) return;
 
@@ -271,7 +259,7 @@ public static class PuckPossessionIndicator
         foreach (var key in indicatorMap.Keys)
         {
             if ((object)key == null) continue;
-            if (key == null || !liveSet.Contains(key) || (key.IsReplay != null && key.IsReplay.Value))
+            if (key == null || !liveSet.Contains(key) || key.IsReplay)
                 staleKeys.Add(key);
         }
 
@@ -281,8 +269,7 @@ public static class PuckPossessionIndicator
 
     public static void TickAll()
     {
-        if (PuckManager.Instance == null) return;
-        var pucks = PuckManager.Instance.GetPucks(false);
+        var pucks = PuckRegistry.GetPucks(false);
         SweepOrphans(pucks);
         if (!enabled) { HideAll(); return; }
         if (IsWarmup()) { HideAll(); return; }
@@ -311,7 +298,7 @@ public static class PuckPossessionIndicatorPatches
     }
 
     // Despawn fires before destruction and is the point at which the puck leaves
-    // PuckManager's list, so this is what actually retires the disc in play.
+    // PuckRegistry, so this is what actually retires the disc in play.
     [HarmonyPatch(typeof(Puck), "OnNetworkDespawn")]
     private class PatchPuckOnNetworkDespawn
     {

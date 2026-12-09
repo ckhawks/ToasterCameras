@@ -1,26 +1,15 @@
-using Unity.Collections;
-
 namespace ToasterCameras;
 
-// Helper for posting client-side system messages into UIChat.
-// In b312, UIChat.AddChatMessage takes a ChatMessage struct rather than a string.
+// Helper for posting client-side system messages into chat. Since b1572 the chat
+// log lives on ChatManager (UIChat just renders ChatRegistry), and system lines
+// are built with ChatMessage.CreateSystem. Local only, not networked.
 public static class ChatHelper
 {
     public static void AddSystemMessage(string content)
     {
-        var chat = UIManager.Instance != null ? UIManager.Instance.Chat : null;
-        if (chat == null) return;
+        var chatManager = GameRefs.ChatManager;
+        if (chatManager == null) return;
 
-        var msg = new ChatMessage
-        {
-            Content = new FixedString512Bytes(content),
-            IsSystem = true,
-            IsQuickChat = false,
-            IsTeamChat = false,
-            Team = null,
-            Username = null,
-            SteamID = null
-        };
-        chat.AddChatMessage(msg, SettingsManager.Units, false);
+        chatManager.AddChatMessage(ChatMessage.CreateSystem(content));
     }
 }

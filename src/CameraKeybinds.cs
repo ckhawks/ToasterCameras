@@ -92,10 +92,7 @@ public static class CameraKeybinds
 
     private static List<Player> GetSortedTeamPlayers(PlayerTeam team)
     {
-        if (PlayerManager.Instance == null)
-            return new List<Player>();
-
-        var players = PlayerManager.Instance.GetPlayers()
+        var players = PlayerRegistry.GetPlayers()
             .Where(p => p != null && p.Team == team)
             .ToList();
 
@@ -232,7 +229,7 @@ public static class CameraKeybinds
         {
             if (Plugin.modSettings == null || Plugin.cameraPositionActions == null) return;
 
-            var chat = UIManager.Instance != null ? UIManager.Instance.Chat : null;
+            var chat = GameRefs.UIChat;
             if (chat == null) return;
 
             if (chat.IsFocused) return;
@@ -240,21 +237,18 @@ public static class CameraKeybinds
             // Check if current watched player still exists
             if (Plugin.cameraMode == CameraMode.WatchThirdPerson && Plugin.thirdPersonPlayerToWatch != null)
             {
-                if (PlayerManager.Instance != null)
+                var allPlayers = PlayerRegistry.GetPlayers();
+                if (allPlayers != null && !allPlayers.Contains(Plugin.thirdPersonPlayerToWatch))
                 {
-                    var allPlayers = PlayerManager.Instance.GetPlayers();
-                    if (allPlayers != null && !allPlayers.Contains(Plugin.thirdPersonPlayerToWatch))
-                    {
-                        Plugin.Log("Watched player no longer exists, disabling third person mode");
-                        Plugin.SetCameraMode(CameraMode.None);
-                    }
+                    Plugin.Log("Watched player no longer exists, disabling third person mode");
+                    Plugin.SetCameraMode(CameraMode.None);
                 }
             }
 
             // Check camera mode keybinds
             CheckCameraModeKeybind("becomePuck", Plugin.becomePuckAction, () =>
             {
-                if (PuckManager.Instance == null || PuckManager.Instance.GetPuck() == null ||
+                if (PuckRegistry.GetPuck() == null ||
                     Plugin.spectatorCamera == null) return;
 
                 // Don't SetParent onto the puck — it's a NetworkObject, so the client
@@ -320,7 +314,6 @@ public static class CameraKeybinds
             CheckCameraModeKeybind("watchOff", Plugin.watchOffAction, () => { Plugin.SetCameraMode(CameraMode.None); });
 
             // Check player watch keybinds
-            if (PlayerManager.Instance != null)
             {
                 CheckPlayerWatchKeybinds(PlayerTeam.Blue, bluePlayerActions);
                 CheckPlayerWatchKeybinds(PlayerTeam.Red, redPlayerActions);
@@ -385,7 +378,7 @@ public static class CameraKeybinds
                         string teamName = team == PlayerTeam.Blue ? "Blue" : "Red";
                         string posName = playerToWatch.PlayerPosition != null ?
                             playerToWatch.PlayerPosition.Name : "Unknown";
-                        Plugin.Log($"Watching {teamName} player: {playerToWatch.Username.Value} ({posName})");
+                        Plugin.Log($"Watching {teamName} player: {playerToWatch.Username} ({posName})");
                     }
                     else
                     {

@@ -83,7 +83,6 @@ public class Plugin : IPuckPlugin
     public static float dynamicFovSmoothTime = 0.35f;
     public static float _dynamicFovCurrent = 60f;
     public static float _dynamicFovVel;
-    public static float _dynamicFovOriginal = -1f;
     // Scroll-wheel zoom: optional manual FOV control. When enabled, the mouse
     // wheel nudges scrollZoomTargetFov (scroll up = zoom in = smaller FOV) and
     // the camera smooth-damps toward it. Independent of dynamic FOV; when both
@@ -193,6 +192,7 @@ public class Plugin : IPuckPlugin
         {
             Plugin.Log($"Disabling...");
             harmony.UnpatchSelf();
+            StatsToFiles.Teardown();
 
             Plugin.Log($"Disabled! Goodbye!");
             return true;

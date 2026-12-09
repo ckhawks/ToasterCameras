@@ -1,4 +1,4 @@
-// PatchPlayerCamera.cs
+﻿// PatchPlayerCamera.cs
 
 using System.Collections.Generic;
 using System.Reflection;
@@ -26,25 +26,28 @@ public static class PatchPlayerCamera
     private static Level _cachedLevel;
     private static Level GetLevel()
     {
-        if (_cachedLevel == null) _cachedLevel = Object.FindFirstObjectByType<Level>();
+        if (_cachedLevel == null) _cachedLevel = Object.FindAnyObjectByType<Level>();
         return _cachedLevel;
     }
 
-    [HarmonyPatch(typeof(PlayerCamera), nameof(PlayerCamera.OnTick))]
-    private class PatchPlayerCameraOnTick
+    // b1235 removed BaseCamera.OnTick(float); the cameras are driven by their own
+    // private Update() now, so that is what we hook. Name is a string literal
+    // because Update is private.
+    [HarmonyPatch(typeof(PlayerCamera), "Update")]
+    private class PatchPlayerCameraUpdate
     {
         private static void Postfix(PlayerCamera __instance)
         {
             if (Plugin.becomePuckPlayerCameras.Contains(__instance))
             {
-                __instance.transform.position = PuckManager.Instance.GetPuck().transform.position;
-                __instance.transform.rotation = PuckManager.Instance.GetPuck().transform.rotation;
+                __instance.transform.position = PuckRegistry.GetPuck().transform.position;
+                __instance.transform.rotation = PuckRegistry.GetPuck().transform.rotation;
             }
         }
     }
 
-    [HarmonyPatch(typeof(SpectatorCamera), nameof(SpectatorCamera.OnTick))]
-    private class PatchSpectatorCameraOnTick
+    [HarmonyPatch(typeof(SpectatorCamera), "Update")]
+    private class PatchSpectatorCameraUpdate
     {
         private static float elapsedTime;
         private static bool isMoving;
@@ -79,14 +82,14 @@ public static class PatchPlayerCamera
         // FOV control, bail out when the local player isn't a spectator, then hand
         // off to the one method that owns the active camera mode. Each Tick* method
         // returns the value the prefix should return — true lets SpectatorCamera's
-        // own OnTick run, false suppresses it because we've taken over the camera.
+        // own Update run, false suppresses it because we've taken over the camera.
         [HarmonyPrefix]
-        public static bool Prefix(SpectatorCamera __instance, float deltaTime)
+        public static bool Prefix(SpectatorCamera __instance)
         {
             // SpectatorCamera is a NetworkObject: every player/spectator in the
             // session has their own, all replicated to this client, but only the
-            // local player's is IsOwner. The game's own OnTick early-returns for
-            // non-owners (see SpectatorCamera.OnTick: `if (!base.IsOwner) return;`)
+            // local player's is IsOwner. The game's own Update early-returns for
+            // non-owners (see SpectatorCamera.Update: `if (!base.IsOwner) return;`)
             // and so must we — for EVERYTHING below, FOV control included.
             //
             // Without this guard we run the whole prefix for every spectator camera
@@ -95,12 +98,16 @@ public static class PatchPlayerCamera
             //     watchPuckGridSmoothedVelocity) — remote cameras at their own
             //     positions stomp the local camera's smoothing every frame, swinging
             //     /wpg (and the other look-at modes) off the puck toward the boards;
-            //   * dynamic-FOV smoothing (_dynamicFovCurrent / _dynamicFovVel /
-            //     _dynamicFovOriginal) — likewise corrupted, and worse, when a remote
+            //   * dynamic-FOV smoothing (_dynamicFovCurrent / _dynamicFovVel) —
+            //     likewise corrupted, and worse, when a remote
             //     camera's own Camera is null/disabled UpdateFieldOfView falls back to
             //     Camera.main (the LOCAL render camera) and drives its FOV from the
             //     remote camera's distance-to-puck. That's the erratic /dfov behavior.
             if (!__instance.IsOwner) return true;
+
+            // SpectatorCamera.Update takes no deltaTime argument in b1235; it reads
+            // Time.deltaTime itself, so we do the same.
+            var deltaTime = Time.deltaTime;
 
             elapsedTime += Time.deltaTime;
             Plugin.spectatorCamera = __instance;
@@ -111,8 +118,7 @@ public static class PatchPlayerCamera
             // GamePhase.Faceoff onto Blue/Red), don't apply spectator-only camera
             // overrides. Stale flags would otherwise lock the camera to puck-relative
             // positions/rotations and ignore the game's normal player-follow logic.
-            var pm = PlayerManager.Instance;
-            var localPlayer = pm != null ? pm.GetLocalPlayer() : null;
+            var localPlayer = PlayerRegistry.LocalPlayer;
             if (localPlayer != null &&
                 (localPlayer.Team == PlayerTeam.Blue || localPlayer.Team == PlayerTeam.Red))
             {
@@ -158,7 +164,7 @@ public static class PatchPlayerCamera
             public int Count;
         }
 
-        // PuckManager.GetPuck() returns the *first-spawned* puck. During warmup
+        // PuckRegistry.GetPuck() returns the *first-spawned* puck. During warmup
         // the game spawns many pucks, so that's an arbitrary stray off to the
         // side — and as pucks despawn/respawn across the warmup→play transition
         // the "first" one keeps changing, snapping the camera. Instead, frame the
@@ -170,11 +176,8 @@ public static class PatchPlayerCamera
         private static WatchTarget GetWatchTarget()
         {
             var result = new WatchTarget();
-            var pm = PuckManager.Instance;
-            if (pm == null) return result;
-
-            var pucks = pm.GetPucks();
-            if (pucks == null || pucks.Count == 0) pucks = pm.GetReplayPucks();
+            var pucks = PuckRegistry.GetPucks();
+            if (pucks == null || pucks.Count == 0) pucks = PuckRegistry.GetReplayPucks();
             if (pucks == null || pucks.Count == 0) return result;
 
             var sumPos = Vector3.zero;
@@ -258,8 +261,8 @@ public static class PatchPlayerCamera
         }
 
         // Always-on FOV control: scroll-wheel zoom (if enabled) takes precedence,
-        // else dynamic distance-based FOV (if enabled), else ease back to the FOV
-        // the game started with. Independent of the active camera mode.
+        // else dynamic distance-based FOV (if enabled), else ease back to the
+        // player's current FOV setting. Independent of the active camera mode.
         private static void UpdateFieldOfView(SpectatorCamera cam)
         {
             // BaseCamera.UnityCamera is the spectator's own Camera component;
@@ -268,9 +271,6 @@ public static class PatchPlayerCamera
             if (fovCam == null) fovCam = cam.GetComponentInChildren<Camera>();
             if (fovCam == null) fovCam = Camera.main;
             if (fovCam == null) return;
-
-            if (Plugin._dynamicFovOriginal < 0f)
-                Plugin._dynamicFovOriginal = fovCam.fieldOfView;
 
             if (Plugin.client_scrollZoomEnabled)
             {
@@ -321,11 +321,13 @@ public static class PatchPlayerCamera
                     fovCam.fieldOfView = Plugin._dynamicFovCurrent;
                 }
             }
-            else if (Plugin._dynamicFovOriginal > 0f &&
-                     Mathf.Abs(fovCam.fieldOfView - Plugin._dynamicFovOriginal) > 0.01f)
+            else if (SettingsManager.Fov > 0f &&
+                     Mathf.Abs(fovCam.fieldOfView - SettingsManager.Fov) > 0.01f)
             {
+                // Read the live setting every tick, not a snapshot: the player can
+                // change FOV in settings mid-session and we must not drag it back.
                 fovCam.fieldOfView = Mathf.SmoothDamp(fovCam.fieldOfView,
-                    Plugin._dynamicFovOriginal, ref Plugin._dynamicFovVel, Plugin.dynamicFovSmoothTime,
+                    SettingsManager.Fov, ref Plugin._dynamicFovVel, Plugin.dynamicFovSmoothTime,
                     Mathf.Infinity, Time.deltaTime);
             }
         }
@@ -335,9 +337,7 @@ public static class PatchPlayerCamera
         // /bep: pin the camera to the puck's transform.
         private static bool TickPuck(SpectatorCamera cam)
         {
-            if (PuckManager.Instance == null) Plugin.Log("Puckmanager is so dead bro");
-
-            var puck = PuckManager.Instance.GetPuck();
+            var puck = PuckRegistry.GetPuck();
             if (puck != null)
             {
                 cam.transform.position = puck.transform.position;
@@ -352,7 +352,7 @@ public static class PatchPlayerCamera
         // puck. Only the camera's position rides the puck; the view is yours.
         private static bool TickBecomePuckFree(SpectatorCamera cam, float deltaTime)
         {
-            var puck = PuckManager.Instance != null ? PuckManager.Instance.GetPuck() : null;
+            var puck = PuckRegistry.GetPuck();
             if (puck != null) cam.transform.position = puck.transform.position;
 
             // Seed the free-look angles from the current view the first tick after
@@ -386,7 +386,7 @@ public static class PatchPlayerCamera
         {
             if (!ReflectionReady()) return true;
 
-            var puck = PuckManager.Instance.GetPuck();
+            var puck = PuckRegistry.GetPuck();
             if (puck != null) cam.transform.LookAt(puck.transform.position);
             ApplyFreeLookMovement(cam, deltaTime);
 
@@ -516,7 +516,7 @@ public static class PatchPlayerCamera
         {
             if (!ReflectionReady()) return true;
 
-            var puck = PuckManager.Instance.GetPuck();
+            var puck = PuckRegistry.GetPuck();
             if (puck != null)
             {
                 var moveVector = new Vector3(
@@ -551,22 +551,12 @@ public static class PatchPlayerCamera
             return false;
         }
 
-        // The player who most recently touched this puck, read straight from the
-        // server-synced collision buffer (same source PuckPossessionIndicator uses).
-        // Independent of the possession-disc toggle so /wc works with it off.
+        // The player who most recently touched this puck (same source
+        // PuckPossessionIndicator uses). Independent of the possession-disc toggle
+        // so /wc works with it off.
         private static Player GetPuckCarrier(Puck puck)
         {
-            if (puck == null || puck.NetworkObjectCollisionRecorder == null) return null;
-
-            List<KeyValuePair<Player, float>> list;
-            try { list = puck.GetPlayerCollisions(); }
-            catch { return null; }
-            if (list == null || list.Count == 0) return null;
-
-            var latest = list[0];
-            for (var i = 1; i < list.Count; i++)
-                if (list[i].Value > latest.Value) latest = list[i];
-            return latest.Key;
+            return PuckTouchTracker.TryGetLastTouch(puck, out var touch) ? touch.Player : null;
         }
 
         // /wc: chase whoever currently has the puck (its most recent toucher),
@@ -574,7 +564,7 @@ public static class PatchPlayerCamera
         // battles don't whip the camera between players every frame.
         private static bool TickWatchCarrier(SpectatorCamera cam)
         {
-            var puck = PuckManager.Instance != null ? PuckManager.Instance.GetPuck() : null;
+            var puck = PuckRegistry.GetPuck();
             var toucher = GetPuckCarrier(puck);
 
             // Restart the debounce timer whenever the last-toucher changes.
@@ -604,12 +594,11 @@ public static class PatchPlayerCamera
 
         // /director: autonomous hybrid broadcast camera. Smooth side-follow during
         // open play; hard cuts to a goal cam on a score/replay and to a faceoff
-        // vantage on a faceoff. Driven purely off GameManager.Phase + puck position,
+        // vantage on a faceoff. Driven purely off the game phase + puck position,
         // so no event hooks are needed.
         private static bool TickDirector(SpectatorCamera cam)
         {
-            var gm = GameManager.Instance;
-            var phase = gm != null ? gm.Phase : GamePhase.Play;
+            var phase = GlobalStateManager.GameState.Phase;
 
             var target = GetWatchTarget();
             var puckPos = target.HasTarget ? target.Position : Vector3.zero;
@@ -673,7 +662,7 @@ public static class PatchPlayerCamera
         // quadrant, easing across when the puck changes quadrant.
         private static bool TickWatchPuckSmart(SpectatorCamera cam)
         {
-            var puck = PuckManager.Instance.GetPuck();
+            var puck = PuckRegistry.GetPuck();
             if (puck != null)
             {
                 GetRinkFraming(out _, out _, out var longPosition, out var height, out var widthPosition);
@@ -738,12 +727,12 @@ public static class PatchPlayerCamera
             GetRinkFraming(out var iceWidth, out var iceLength, out var longPosition,
                 out var height, out var widthPosition);
 
-            var pucks = PuckManager.Instance.GetPucks();
-            var puck = pucks.ToArray().Length > 0 ? pucks.ToArray()[0] : null;
+            var pucks = PuckRegistry.GetPucks();
+            var puck = pucks.Count > 0 ? pucks[0] : null;
             if (puck == null)
             {
-                pucks = PuckManager.Instance.GetReplayPucks();
-                puck = pucks.ToArray().Length > 0 ? pucks.ToArray()[0] : null;
+                pucks = PuckRegistry.GetReplayPucks();
+                puck = pucks.Count > 0 ? pucks[0] : null;
             }
 
             Vector3 puckPosition;

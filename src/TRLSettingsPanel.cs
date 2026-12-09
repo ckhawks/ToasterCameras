@@ -138,8 +138,8 @@ public static class TRLSettingsPanel
         Toggle(root, "Puck beam", PuckBeam.enabled, v =>
         {
             PuckBeam.enabled = v;
-            if (!v && PuckManager.Instance != null)
-                foreach (var p in PuckManager.Instance.GetPucks(false))
+            if (!v)
+                foreach (var p in PuckRegistry.GetPucks(false))
                     PuckBeam.Cleanup(p);
             s.puckBeamOn = v;
             s.Save();

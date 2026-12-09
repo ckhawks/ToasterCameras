@@ -63,7 +63,7 @@ public static class PuckBeam
 
     private static LineRenderer CreateBeam(Puck puck)
     {
-        var go = new GameObject($"PuckBeam_{puck.GetInstanceID()}");
+        var go = new GameObject($"PuckBeam_{puck.NetworkObjectId}");
         var lr = go.AddComponent<LineRenderer>();
         lr.useWorldSpace = true;
         lr.positionCount = 2;
@@ -108,7 +108,7 @@ public static class PuckBeam
     public static void Tick(Puck puck)
     {
         if (!enabled || puck == null) return;
-        if (puck.IsReplay != null && puck.IsReplay.Value) return;
+        if (puck.IsReplay) return;
 
         if (!beams.TryGetValue(puck, out var lr) || lr == null)
         {
@@ -161,7 +161,7 @@ public static class PuckBeam
     // OnDestroy patch is the fast path, but this is the backstop: it also covers
     // a puck flipping to replay mid-life and any despawn path that doesn't route
     // through OnDestroy, so a beam can never outlive its puck.
-    private static void SweepOrphans(List<Puck> livePucks)
+    private static void SweepOrphans(IReadOnlyList<Puck> livePucks)
     {
         if (beams.Count == 0) return;
 
@@ -173,7 +173,7 @@ public static class PuckBeam
         foreach (var key in beams.Keys)
         {
             if ((object)key == null) continue;
-            if (key == null || !liveSet.Contains(key) || (key.IsReplay != null && key.IsReplay.Value))
+            if (key == null || !liveSet.Contains(key) || key.IsReplay)
                 staleKeys.Add(key);
         }
 
@@ -183,8 +183,7 @@ public static class PuckBeam
 
     public static void TickAll()
     {
-        if (PuckManager.Instance == null) return;
-        var pucks = PuckManager.Instance.GetPucks(false);
+        var pucks = PuckRegistry.GetPucks(false);
         SweepOrphans(pucks);
         if (!enabled) { HideAll(); return; }
         if (PuckPossessionIndicator.IsWarmup()) { HideAll(); return; }
@@ -202,7 +201,7 @@ public static class PuckBeamPatches
     }
 
     // Despawn fires before destruction and is the point at which the puck leaves
-    // PuckManager's list, so this is what actually retires the beam in play.
+    // PuckRegistry, so this is what actually retires the beam in play.
     [HarmonyPatch(typeof(Puck), "OnNetworkDespawn")]
     private class PatchPuckOnNetworkDespawn
     {
